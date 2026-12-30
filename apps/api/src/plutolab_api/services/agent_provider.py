@@ -1,4 +1,4 @@
-"""Bounded OpenAI text adapter. All tests inject httpx.MockTransport."""
+"""Bounded OpenAI and DeepSeek chat adapters with fixed provider routes."""
 
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -6,12 +6,21 @@ from typing import Literal, Protocol
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from plutolab_api.schemas.agent import AgentProvider
 from plutolab_api.schemas.agent_run import ErrorCode
 
 
 class ProviderError(Exception):
-    def __init__(self, code: ErrorCode) -> None:
+    def __init__(
+        self,
+        code: ErrorCode,
+        *,
+        auth_status: Literal[401, 403] | None = None,
+        balance_exhausted: bool = False,
+    ) -> None:
         self.code = code
+        self.auth_status = auth_status
+        self.balance_exhausted = balance_exhausted
         super().__init__(code)
 
 
@@ -20,20 +29,33 @@ class ProviderRequest:
     key: SecretStr = field(repr=False)
     messages: list[dict[str, object]] = field(repr=False)
     tools: list[dict[str, object]] = field(default_factory=list)
-    model: Literal["gpt-4o-mini"] = "gpt-4o-mini"
+    model: str = "gpt-4o-mini"
     max_output_tokens: int = 2048
+    provider: AgentProvider = "openai"
+
+    def endpoint(self) -> str:
+        if self.provider == "openai" and self.model == "gpt-4o-mini":
+            return "https://api.openai.com/v1/chat/completions"
+        if self.provider == "deepseek" and self.model == "deepseek-flash":
+            return "https://api.deepseek.com/chat/completions"
+        raise ProviderError("unsupported_model")
 
     def payload(self) -> dict[str, object]:
         value: dict[str, object] = {
             "model": self.model,
             "messages": self.messages,
-            "max_completion_tokens": self.max_output_tokens,
-            "n": 1,
             "stream": False,
-            "store": False,
         }
+        if self.provider == "deepseek":
+            value.update(max_tokens=self.max_output_tokens, thinking={"type": "disabled"})
+        elif self.provider == "openai":
+            value.update(max_completion_tokens=self.max_output_tokens, n=1, store=False)
+            if self.tools:
+                value["parallel_tool_calls"] = False
+        else:
+            raise ProviderError("unsupported_model")
         if self.tools:
-            value.update(tools=self.tools, parallel_tool_calls=False)
+            value["tools"] = self.tools
         return value
 
 
@@ -85,15 +107,14 @@ class TextProvider(Protocol):
     async def complete(self, request: ProviderRequest) -> ProviderReply: ...
 
 
-class OpenAITextProvider:
+class RoutedTextProvider:
     requires_api_key = True
 
     def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
 
     async def complete(self, request: ProviderRequest) -> ProviderReply:
-        if request.model != "gpt-4o-mini":
-            raise ProviderError("unsupported_model")
+        endpoint = request.endpoint()
         if (
             type(request.max_output_tokens) is not int
             or not 1 <= request.max_output_tokens <= 16384
@@ -106,7 +127,7 @@ class OpenAITextProvider:
                 ) as client,
                 client.stream(
                     "POST",
-                    "https://api.openai.com/v1/chat/completions",
+                    endpoint,
                     headers={"Authorization": f"Bearer {request.key.get_secret_value()}"},
                     json=request.payload(),
                 ) as response,
@@ -115,8 +136,12 @@ class OpenAITextProvider:
                     raise ProviderError("provider_rate_limit")
                 if response.status_code >= 500:
                     raise ProviderError("provider_unavailable")
-                if response.status_code in {401, 403}:
-                    raise ProviderError("provider_auth")
+                if response.status_code == 401:
+                    raise ProviderError("provider_auth", auth_status=401)
+                if response.status_code == 402 and request.provider == "deepseek":
+                    raise ProviderError("provider_invalid", balance_exhausted=True)
+                if response.status_code == 403:
+                    raise ProviderError("provider_auth", auth_status=403)
                 if response.status_code != 200:
                     raise ProviderError("provider_invalid")
                 raw = bytearray()
@@ -145,3 +170,10 @@ class OpenAITextProvider:
             raise ProviderError("provider_unavailable") from exc
         except (ValidationError, ValueError) as exc:
             raise ProviderError("provider_invalid") from exc
+
+
+class OpenAITextProvider(RoutedTextProvider):
+    async def complete(self, request: ProviderRequest) -> ProviderReply:
+        if request.provider != "openai":
+            raise ProviderError("unsupported_model")
+        return await super().complete(request)

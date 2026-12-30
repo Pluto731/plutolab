@@ -7,20 +7,23 @@ export type WorkflowState = 'draft' | 'ready' | 'archived'
 export type RunState = 'pending' | 'running' | 'succeeded' | 'partial' | 'failed' | 'cancelled'
 export type NodeState = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled'
 
-export interface AgentCreate {
+export type AgentModel =
+  | { provider?: 'openai'; model: 'gpt-4o-mini' }
+  | { provider: 'deepseek'; model: 'deepseek-flash' }
+export type AgentProvider = Required<AgentModel>['provider']
+
+export type AgentCreate = AgentModel & {
   name: string
   description?: string
   role_prompt: string
-  provider?: 'openai'
-  model: 'gpt-4o-mini'
   tools?: ('search_notes' | 'search_github')[]
 }
 
-export interface AgentReplace extends AgentCreate {
+export type AgentReplace = AgentCreate & {
   expected_version: number
 }
 
-export interface AgentPublic extends Required<AgentCreate> {
+export type AgentPublic = Required<AgentCreate> & {
   id: string
   version: number
   status: AgentState

@@ -42,6 +42,14 @@ class PriceCard(Contract):
     output_microusd_per_million: Literal[600000] = 600000
 
 
+class DeepSeekPriceCard(Contract):
+    # Conservative ceiling: peak, cache miss. We do not infer cache hits or discounts.
+    # https://api-docs.deepseek.com/quick_start/pricing/
+    catalog: Literal["deepseek-flash-2026-12-30"] = "deepseek-flash-2026-12-30"
+    input_microusd_per_million: Literal[300000] = 300000
+    output_microusd_per_million: Literal[1200000] = 1200000
+
+
 class AgentSnapshot(AgentCreate):
     id: UUID
     version: Version
@@ -53,6 +61,11 @@ class RunSnapshot(Contract):
     text: str = Field(max_length=16000, repr=False)
     policy: ExecutionPolicy = Field(default_factory=ExecutionPolicy)
     price: PriceCard = Field(default_factory=PriceCard)
+    deepseek_price: DeepSeekPriceCard = Field(default_factory=DeepSeekPriceCard)
+
+    def price_for(self, node_id: str) -> PriceCard | DeepSeekPriceCard:
+        # The original price field remains readable on existing OpenAI snapshots.
+        return self.deepseek_price if self.agents[node_id].provider == "deepseek" else self.price
 
     @model_validator(mode="after")
     def consistent(self) -> "RunSnapshot":

@@ -83,6 +83,7 @@ async def test_snapshot_stable_after_definition_changes(review_db, owners):
     before = run.snapshot_ciphertext
     assert b"PRIVATE_PROMPT" not in before and b"PRIVATE_INPUT" not in before
     assert "fixture-provider-key" not in decrypt(before)
+    assert '"deepseek_price"' not in decrypt(before)
     await replace_agent(
         review_db,
         owners[0].id,

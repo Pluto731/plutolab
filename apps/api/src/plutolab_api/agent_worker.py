@@ -1,4 +1,4 @@
-"""Explicit local Agent worker with mock or user-key OpenAI provider modes."""
+"""Explicit mock, OpenAI-only, or per-node provider routing for Agent runs."""
 
 import argparse
 import asyncio
@@ -13,6 +13,7 @@ from plutolab_api.services.agent_provider import (
     OpenAITextProvider,
     ProviderReply,
     ProviderRequest,
+    RoutedTextProvider,
     TextProvider,
 )
 from plutolab_api.services.agent_run_queue import (
@@ -118,6 +119,9 @@ def build_parser() -> argparse.ArgumentParser:
     provider_mode = parser.add_mutually_exclusive_group(required=True)
     provider_mode.add_argument("--mock-provider", action="store_true")
     provider_mode.add_argument("--openai-provider", action="store_true")
+    provider_mode.add_argument(
+        "--routed-provider", action="store_true", help="Use the provider in each Agent snapshot"
+    )
     parser.add_argument("--production-worker", action="store_true")
     parser.add_argument("--stream")
     parser.add_argument("--group")
@@ -126,8 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def validate_runtime(parser: argparse.ArgumentParser, args: argparse.Namespace) -> tuple[str, str]:
     if args.production_worker:
-        if not args.continuous or not args.openai_provider:
-            parser.error("--production-worker requires --continuous and --openai-provider")
+        if not args.continuous or not (args.openai_provider or args.routed_provider):
+            parser.error("--production-worker requires --continuous and a live provider")
         require_production_worker()
         return (
             "plutolab:agent-runs:production",
@@ -142,8 +146,13 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     default_stream, default_group = validate_runtime(parser, args)
-    provider: TextProvider = LocalMockProvider() if args.mock_provider else OpenAITextProvider()
-    mode = "mock" if args.mock_provider else "openai"
+    provider: TextProvider
+    if args.mock_provider:
+        provider, mode = LocalMockProvider(), "mock"
+    elif args.routed_provider:
+        provider, mode = RoutedTextProvider(), "routed"
+    else:
+        provider, mode = OpenAITextProvider(), "openai"
     environment = "production" if args.production_worker else "local"
     stream, group = args.stream or default_stream, args.group or default_group
     if args.continuous:

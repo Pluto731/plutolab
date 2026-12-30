@@ -7,6 +7,7 @@ holds row locks. Worker leases/recovery and multi-node scheduling belong to late
 import asyncio
 import json
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import SecretStr
@@ -16,8 +17,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from plutolab_api.core.crypto import decrypt, encrypt
 from plutolab_api.models.agent_run import AgentRun, AgentRunNode
 from plutolab_api.models.user_api_key import UserApiKey
-from plutolab_api.schemas.agent import NodeInput, NodeOutput
-from plutolab_api.schemas.agent_run import ErrorCode, NodeResult, PriceCard, RunSnapshot
+from plutolab_api.schemas.agent import MODEL_CATALOG, NodeInput, NodeOutput
+from plutolab_api.schemas.agent_run import (
+    DeepSeekPriceCard,
+    ErrorCode,
+    NodeResult,
+    PriceCard,
+    RunSnapshot,
+)
+from plutolab_api.schemas.api_key import normalize_api_key
 from plutolab_api.services.agent_provider import (
     ProviderError,
     ProviderReply,
@@ -39,7 +47,7 @@ from plutolab_api.services.agent_tools import (
 )
 
 
-def cost(price: PriceCard, inputs: int, outputs: int) -> int:
+def cost(price: PriceCard | DeepSeekPriceCard, inputs: int, outputs: int) -> int:
     return (
         inputs * price.input_microusd_per_million
         + outputs * price.output_microusd_per_million
@@ -72,10 +80,7 @@ async def resolve_key(db: AsyncSession, owner: UUID, provider: str) -> SecretStr
     if ciphertext is None:
         raise ProviderError("missing_key")
     try:
-        value = decrypt(ciphertext)
-        if not value.strip():
-            raise ValueError("Empty stored key")
-        return SecretStr(value)
+        return SecretStr(normalize_api_key(decrypt(ciphertext)))
     except Exception as exc:
         raise ProviderError("invalid_key") from exc
 
@@ -122,7 +127,7 @@ async def _reserve(
     # fixed Chat Completions framing. No cached-input discount or local tokenizer IO.
     inputs = len(json.dumps(request.payload(), ensure_ascii=False).encode("utf-8")) + 1024
     tokens = inputs + request.max_output_tokens
-    charge = cost(snapshot.price, inputs, request.max_output_tokens)
+    charge = cost(snapshot.price_for(node_id), inputs, request.max_output_tokens)
     run, node = await _locked(db, owner, run_id, node_id)
     if run.state != "running" or node.state != "running" or node.reserved_tokens:
         raise RunConflictError
@@ -159,7 +164,7 @@ async def _settle(
         return
     tokens = reply.input_tokens + reply.output_tokens if reply else node.reserved_tokens
     charge = (
-        cost(snapshot.price, reply.input_tokens, reply.output_tokens)
+        cost(snapshot.price_for(node_id), reply.input_tokens, reply.output_tokens)
         if reply
         else node.reserved_cost
     )
@@ -182,6 +187,8 @@ async def _finish(
     *,
     result: str | None = None,
     error: ErrorCode | None = None,
+    auth_status: Literal[401, 403] | None = None,
+    balance_exhausted: bool = False,
 ) -> AgentRunNode:
     await db.rollback()
     await _settle(db, owner, run_id, node_id, snapshot)
@@ -193,13 +200,19 @@ async def _finish(
     node.finished_at = datetime.now(UTC)
     if result is not None:
         node.output_ciphertext = encrypt(NodeResult(text=result).model_dump_json())
+    # Keep the node error code stable. Never persist a provider response body.
+    summary: str | None = error
+    if error == "provider_auth" and auth_status in (401, 403):
+        summary = f"provider_auth_{auth_status}"
+    elif error == "provider_invalid" and balance_exhausted:
+        summary = "provider_balance_402"
     await record_run_event(
         db,
         (await get_run(db, owner, run_id, lock=True)),
         "node_finished",
         node.state,
         node_id=node_id,
-        summary=error,
+        summary=summary,
     )
     await db.commit()
     return node
@@ -216,7 +229,7 @@ async def _drive(
     max_output_tokens: int,
 ) -> str:
     agent = snapshot.agents[node_id]
-    if agent.provider != "openai" or agent.model != "gpt-4o-mini":
+    if agent.model not in MODEL_CATALOG.get(agent.provider, ()):
         raise ProviderError("unsupported_model")
     key = (
         await resolve_key(db, owner, agent.provider)
@@ -246,7 +259,12 @@ async def _drive(
     tool_count = 0
     while True:
         request = ProviderRequest(
-            key=key, messages=messages, tools=tools, max_output_tokens=max_output_tokens
+            key=key,
+            provider=agent.provider,
+            model=agent.model,
+            messages=messages,
+            tools=tools,
+            max_output_tokens=max_output_tokens,
         )
         input_bound = await _reserve(db, owner, run_id, node_id, request, snapshot)
         try:
@@ -335,7 +353,16 @@ async def execute_node(
     except TimeoutError:
         return await _finish(db, owner, run_id, node_id, snapshot, error="provider_timeout")
     except ProviderError as exc:
-        return await _finish(db, owner, run_id, node_id, snapshot, error=exc.code)
+        return await _finish(
+            db,
+            owner,
+            run_id,
+            node_id,
+            snapshot,
+            error=exc.code,
+            auth_status=exc.auth_status,
+            balance_exhausted=exc.balance_exhausted,
+        )
     except Exception as exc:
         await _finish(db, owner, run_id, node_id, snapshot, error="internal_error")
         raise ProviderError("internal_error") from exc

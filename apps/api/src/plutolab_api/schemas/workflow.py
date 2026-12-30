@@ -6,7 +6,7 @@ from uuid import UUID
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 
-from plutolab_api.schemas.agent import Contract, NodeId, Version, WorkflowGraph
+from plutolab_api.schemas.agent import AgentProvider, Contract, NodeId, Version, WorkflowGraph
 from plutolab_api.services.workflow_graph import plan_layers
 
 
@@ -70,3 +70,4 @@ class WorkflowTemplatePage(Contract):
 
 class WorkflowTemplateImport(Contract):
     name: str | None = Field(default=None, min_length=1, max_length=100)
+    provider: AgentProvider = "openai"

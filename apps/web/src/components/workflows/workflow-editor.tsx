@@ -5,7 +5,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Component, useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Play, Plus, RefreshCw, Workflow } from 'lucide-react'
-import { agentsApi, type AgentPublic } from '@/lib/agents'
+import { agentsApi, type AgentProvider, type AgentPublic } from '@/lib/agents'
+import { AgentModelSelect, agentModelLabel } from '@/components/agents/agent-model-select'
 import { Phase6Navigation } from '@/components/agents/phase6-navigation'
 import { agentRunsApi, createRunKey, RunRequestError } from '@/lib/agent-runs'
 import { connectNodes, graphIssue, removeNode } from '@/lib/workflow-graph'
@@ -50,6 +51,7 @@ export function WorkflowEditor() {
     Awaited<ReturnType<typeof workflowsApi.templates>>['items']
   >([])
   const [templateId, setTemplateId] = useState('')
+  const [templateProvider, setTemplateProvider] = useState<AgentProvider>('openai')
   const [templateLoading, setTemplateLoading] = useState(true)
   const [templateError, setTemplateError] = useState('')
   const [agents, setAgents] = useState<AgentPublic[]>([])
@@ -325,7 +327,11 @@ export function WorkflowEditor() {
     setError('')
     setMessage('')
     try {
-      const value = await workflowsApi.importTemplate(template.slug, template.version)
+      const value = await workflowsApi.importTemplate(
+        template.slug,
+        template.version,
+        templateProvider,
+      )
       setCurrent(value)
       setDraft({
         name: value.name,
@@ -336,7 +342,7 @@ export function WorkflowEditor() {
       setDirty(false)
       setConflict(false)
       setRefresh((v) => v + 1)
-      setMessage('模板已复制到你的私有 Workflow，可独立编辑。')
+      setMessage(`私有副本已创建，新 Agent 使用 ${agentModelLabel(templateProvider)}。`)
     } catch (cause) {
       setError(cause instanceof WorkflowRequestError ? cause.message : '模板导入失败。')
     } finally {
@@ -378,7 +384,7 @@ export function WorkflowEditor() {
             从模板快速开始
           </h2>
           <p className="ml-9 mt-0.5 text-xs text-muted-foreground">
-            导入会复制 Agents 和 Workflow 到你的账户，之后可独立修改。
+            所选模型仅用于新副本中的 Agent，已有工作流保持不变。
           </p>
         </div>
         {templateLoading ? (
@@ -408,6 +414,15 @@ export function WorkflowEditor() {
                   </option>
                 ))}
               </select>
+            </label>
+            <label className="text-sm">
+              模板模型
+              <AgentModelSelect
+                value={templateProvider}
+                onChange={({ provider }) => setTemplateProvider(provider)}
+                disabled={busy}
+                className={`${inputStyle} ml-2`}
+              />
             </label>
             <button
               type="button"

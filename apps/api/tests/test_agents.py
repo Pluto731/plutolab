@@ -104,6 +104,30 @@ async def test_crud_versions_archive_and_private_response(agent_client, owners, 
     ).status_code == 404
 
 
+async def test_agent_provider_requires_matching_model(agent_client, owners):
+    headers = auth(owners[0])
+    path = "/api/v1/agents"
+    for invalid in (definition(provider="deepseek"), definition(model="deepseek-flash")):
+        rejected = await agent_client.post(path, json=invalid, headers=headers)
+        assert rejected.status_code == 422
+
+    created = await agent_client.post(
+        path, json=definition(provider="deepseek", model="deepseek-flash"), headers=headers
+    )
+    assert created.status_code == 201
+    assert created.json()["provider"] == "deepseek"
+    assert created.json()["model"] == "deepseek-flash"
+    item = f"{path}/{created.json()['id']}"
+    updated = await agent_client.put(
+        item,
+        json=definition(provider="openai", expected_version=1),
+        headers=headers,
+    )
+    assert updated.status_code == 200
+    assert updated.json()["provider"] == "openai"
+    assert updated.json()["model"] == "gpt-4o-mini"
+
+
 async def test_owner_isolation_and_missing_id(agent_client, owners):
     created = await agent_client.post("/api/v1/agents", json=definition(), headers=auth(owners[0]))
     assert created.status_code == 201
@@ -179,6 +203,8 @@ async def test_invalid_requests_never_reflect_secrets(agent_client, owners, chan
         {"role_prompt": " " + "x" * 16000},
         {"provider": "other"},
         {"model": "other"},
+        {"provider": "deepseek"},
+        {"model": "deepseek-flash"},
         {"tools": ["shell"]},
         {"user_id": uuid4()},
     ],
@@ -313,6 +339,43 @@ async def test_registered_tool_owner_scope_and_storage(agent_client, owners, rev
     )
     assert response.status_code == 201
     assert response.json()["tools"] == ["search_notes"]
+
+
+async def test_deepseek_migration_round_trip_and_downgrade_protection():
+    async with disposable_database() as url:
+        migrate(url, "upgrade", "0026")
+        engine = create_async_engine(url)
+        insert = text(
+            "INSERT INTO agents(user_id,name,role_prompt,provider,model) "
+            "VALUES (:owner,'n','r',:provider,:model)"
+        )
+        try:
+            async with engine.begin() as conn:
+                owner = await conn.scalar(
+                    text("INSERT INTO users (email) VALUES ('catalog@agent.test') RETURNING id")
+                )
+                await conn.execute(
+                    insert, {"owner": owner, "provider": "openai", "model": "gpt-4o-mini"}
+                )
+            migrate(url, "upgrade", "0027")
+            migrate(url, "downgrade", "0026")
+            deepseek = {"owner": owner, "provider": "deepseek", "model": "deepseek-flash"}
+            with pytest.raises(IntegrityError, match="ck_agents_model_catalog"):
+                async with engine.begin() as conn:
+                    await conn.execute(insert, deepseek)
+            migrate(url, "upgrade", "0027")
+            async with engine.begin() as conn:
+                await conn.execute(insert, deepseek)
+            with pytest.raises(pytest.fail.Exception, match="CheckViolationError"):
+                migrate(url, "downgrade", "0026")
+            async with engine.connect() as conn:
+                assert await conn.scalar(text("SELECT version_num FROM alembic_version")) == "0027"
+                rows = await conn.execute(
+                    text("SELECT provider, model FROM agents ORDER BY provider")
+                )
+                assert rows.all() == [("deepseek", "deepseek-flash"), ("openai", "gpt-4o-mini")]
+        finally:
+            await engine.dispose()
 
 
 async def test_tool_migration_downgrade_protects_configuration():

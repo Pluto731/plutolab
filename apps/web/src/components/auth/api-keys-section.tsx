@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Loader2, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 
+import { agentModels } from "@/components/agents/agent-model-select";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -26,6 +27,16 @@ function providerMeta(p: ApiKeyProvider) {
   return PROVIDERS.find((x) => x.value === p) ?? PROVIDERS[0];
 }
 
+// The API returns keys ordered by created_at and id, newest first.
+function activeAgentKeyIds(keys: ApiKeyPublic[] = []) {
+  const ids = new Set<string>();
+  for (const { provider } of Object.values(agentModels)) {
+    const key = keys.find((item) => item.provider === provider);
+    if (key) ids.add(key.id);
+  }
+  return ids;
+}
+
 function formatDate(iso: string): string {
   const d = new Date(iso);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -40,7 +51,8 @@ export function ApiKeysSection() {
   });
 
   const [showForm, setShowForm] = useState(false);
-  const [provider, setProvider] = useState<ApiKeyProvider>("anthropic");
+  const [provider, setProvider] = useState<ApiKeyProvider>("openai");
+  const activeKeys = activeAgentKeyIds(keys);
   const [keyValue, setKeyValue] = useState("");
   const [label, setLabel] = useState("");
   const [adding, setAdding] = useState(false);
@@ -51,9 +63,14 @@ export function ApiKeysSection() {
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    const key = keyValue.trim();
+    if (!/^[!-~]{10,200}$/.test(key)) {
+      setError("请只粘贴密钥本身，去掉 Bearer 前缀、空格和换行。");
+      return;
+    }
     setAdding(true);
     try {
-      await createApiKey({ provider, key: keyValue, label: label.trim() || undefined });
+      await createApiKey({ provider, key, label: label.trim() || undefined });
       setKeyValue("");
       setLabel("");
       setShowForm(false);
@@ -72,7 +89,7 @@ export function ApiKeysSection() {
   };
 
   return (
-    <section className="rounded-2xl border border-border bg-card/80 p-6 shadow-sm backdrop-blur">
+    <section id="api-keys" className="scroll-mt-20 rounded-2xl border border-border bg-card/80 p-6 shadow-sm backdrop-blur">
       <div className="mb-4 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <KeyRound className="size-5 text-amber-500" />
@@ -92,7 +109,9 @@ export function ApiKeysSection() {
       </div>
 
       <p className="mb-4 text-sm text-muted-foreground">
-        存你自己的 Anthropic / OpenAI / Replicate key，调用 LLM 时用。**服务端加密保存，明文不会返回**。
+        Agent 按所选模型使用对应服务商最近添加的密钥。OpenAI 使用 {agentModels.openai.model}，
+        DeepSeek 使用 {agentModels.deepseek.model}。保存时仅加密入库，不验证模型权限。
+        请通过 HTTPS 或本地安全隧道添加密钥。
       </p>
 
       {/* 新增表单 — 折叠态 */}
@@ -195,6 +214,9 @@ export function ApiKeysSection() {
                   <p className="flex items-center gap-2 font-mono text-sm">
                     <span className="text-muted-foreground">sk-…</span>
                     <span className="font-semibold">{k.key_preview}</span>
+                    {activeKeys.has(k.id) && (
+                      <span className="font-sans text-xs text-muted-foreground">Agent 当前使用</span>
+                    )}
                     {k.label && (
                       <span className="rounded bg-muted px-1.5 py-0.5 font-sans text-xs text-muted-foreground">
                         {k.label}

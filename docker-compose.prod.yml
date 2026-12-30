@@ -110,7 +110,7 @@ services:
         "-m",
         "plutolab_api.agent_worker",
         "--continuous",
-        "--openai-provider",
+        "--routed-provider",
         "--production-worker",
       ]
     environment:

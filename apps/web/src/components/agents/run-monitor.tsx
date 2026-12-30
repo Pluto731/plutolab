@@ -36,16 +36,33 @@ const labels: Record<string, string> = {
   provider_timeout: '模型请求超时',
   provider_rate_limit: '模型请求频率受限',
   provider_unavailable: '模型服务暂不可用',
-  provider_auth: '模型认证失败',
+  provider_auth: '模型服务拒绝了请求，请核对最新密钥和项目权限。',
+  provider_auth_401: '模型认证失败（401），请检查最新密钥是否正确、有效。',
+  provider_auth_403: '模型服务拒绝访问（403），请检查项目、模型权限和服务可用范围。',
+  provider_balance_402: '模型服务余额不足（402），请检查对应服务商的账户余额。',
   provider_invalid: '模型返回无效结果',
   unsafe_output: '输出未通过安全检查',
-  tool_failed: '只读工具执行失败',
+  tool_failed: '只读工具执行失败，未能获取可靠结果',
   tool_limit: '工具调用次数已达上限',
   cancelled: '节点已取消',
   dependency_failed: '依赖节点未成功',
   internal_error: '内部执行失败',
 }
 const active = (state?: RunState) => state === 'pending' || state === 'running'
+
+function nodeErrorLabel(code: string | null | undefined, nodeId: string, events: RunEvent[]) {
+  if (code !== 'provider_auth' && code !== 'provider_invalid') return code
+  const summary = events.find(
+    (event) => event.node_id === nodeId && event.event_type === 'node_finished',
+  )?.summary
+  if (code === 'provider_invalid' && summary === 'provider_balance_402') return summary
+  if (
+    code === 'provider_auth' &&
+    (summary === 'provider_auth_401' || summary === 'provider_auth_403')
+  )
+    return summary
+  return code
+}
 
 function layers(detail: RunDetail): string[][] {
   const nodes = detail.graph.nodes.map((node) => node.id)
@@ -89,6 +106,7 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
   const [busy, setBusy] = useState(false)
   const sequence = useRef(0)
   const detailRequest = useRef(0)
+  const actionRequest = useRef(0)
   const orderedLayers = useMemo(() => (detail ? layers(detail) : []), [detail])
   const runCounts = useMemo(
     () => ({
@@ -116,13 +134,21 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
     const requestId = ++detailRequest.current
     setDetailLoading(true)
     try {
-      const next = await agentRunsApi.get(id)
+      let next = await agentRunsApi.get(id)
       if (requestId !== detailRequest.current) return
       const page = await agentRunsApi.events(id, Math.max(0, next.event_sequence - 128))
       if (requestId !== detailRequest.current) return
+      // The events query can see rows committed after its run metadata was read.
+      const latest = Math.max(page.latest_sequence, page.items.at(-1)?.sequence ?? 0)
+      if (latest > next.event_sequence) {
+        next = await agentRunsApi.get(id)
+        if (requestId !== detailRequest.current) return
+      }
       setDetail(next)
-      setEvents(page.items)
-      sequence.current = page.latest_sequence
+      if (latest >= sequence.current) {
+        setEvents(page.items)
+        sequence.current = latest
+      }
       setError('')
       setItems((current) => [next, ...current.filter((item) => item.id !== next.id)])
     } catch (cause) {
@@ -141,16 +167,22 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
     setSelectedId(initialRunId ?? '')
   }, [initialRunId])
   useEffect(() => {
+    setDetail(null)
+    setEvents([])
+    sequence.current = 0
+    setDetailLoading(false)
+    setBusy(false)
+    setMessage('')
+    setError('')
     if (selectedId) void loadDetail(selectedId)
-    else {
-      setDetail(null)
-      setEvents([])
-      sequence.current = 0
+    return () => {
+      detailRequest.current += 1
+      actionRequest.current += 1
     }
   }, [selectedId, loadDetail])
 
   useEffect(() => {
-    if (!selectedId || !active(detail?.state)) {
+    if (!selectedId || detail?.id !== selectedId || !active(detail?.state)) {
       setStreamState('closed')
       return
     }
@@ -162,7 +194,7 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
       controller.signal,
       sequence.current,
       (event) => {
-        if (event.sequence <= sequence.current) return
+        if (controller.signal.aborted || event.sequence <= sequence.current) return
         sequence.current = event.sequence
         setEvents((current) => [...current, event].slice(-128))
         if (refreshTimer) clearTimeout(refreshTimer)
@@ -170,7 +202,9 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
           void loadDetail(selectedId)
         }, 120)
       },
-      (status) => setStreamState(status),
+      (status) => {
+        if (!controller.signal.aborted) setStreamState(status)
+      },
     ).catch((cause) => {
       if (!controller.signal.aborted) {
         setStreamState('retrying')
@@ -183,44 +217,54 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
       controller.abort()
       if (refreshTimer) clearTimeout(refreshTimer)
     }
-  }, [selectedId, detail?.state, loadDetail])
+  }, [selectedId, detail?.id, detail?.state, loadDetail])
 
   async function cancel() {
-    if (!detail) return
+    if (!detail || detail.id !== selectedId || busy) return
+    const requestId = ++actionRequest.current
     setBusy(true)
     setError('')
     setMessage('')
     try {
       const updated = await agentRunsApi.cancel(detail.id)
+      if (requestId !== actionRequest.current) return
+      detailRequest.current += 1
+      setDetailLoading(false)
       setDetail(updated)
       setMessage(
         updated.state === 'running' ? '已请求取消；当前节点完成后会停止后续节点。' : '运行已取消。',
       )
       await loadList()
     } catch (cause) {
+      if (requestId !== actionRequest.current) return
       setError(cause instanceof RunRequestError ? cause.message : '取消请求失败。')
     } finally {
-      setBusy(false)
+      if (requestId === actionRequest.current) setBusy(false)
     }
   }
 
   async function rerun(mode: 'snapshot' | 'latest') {
-    if (!detail) return
+    if (!detail || detail.id !== selectedId || busy) return
+    const requestId = ++actionRequest.current
     setBusy(true)
     setError('')
     setMessage('')
     try {
       const created = await agentRunsApi.rerun(detail.id, { mode })
+      if (requestId !== actionRequest.current) return
       await loadList()
+      if (requestId !== actionRequest.current) return
       router.push(`/agents/runs/${created.id}`)
     } catch (cause) {
+      if (requestId !== actionRequest.current) return
       setError(cause instanceof RunRequestError ? cause.message : '重跑创建失败。')
     } finally {
-      setBusy(false)
+      if (requestId === actionRequest.current) setBusy(false)
     }
   }
 
   function selectRun(id: string) {
+    if (id !== selectedId) actionRequest.current += 1
     setSelectedId(id)
     router.push(`/agents/runs/${id}`)
   }
@@ -458,6 +502,7 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
                         const node = detail.nodes.find((item) => item.node_id === nodeId)
                         const definition = detail.graph.nodes.find((item) => item.id === nodeId)
                         const nodeState = node?.state ?? 'pending'
+                        const errorLabel = nodeErrorLabel(node?.error_code, nodeId, events)
                         return (
                           <div
                             key={nodeId}
@@ -469,9 +514,17 @@ export function RunMonitor({ initialRunId }: { initialRunId?: string }) {
                               </span>
                               <span className="text-xs">{stateLabel[nodeState]}</span>
                             </div>
-                            {node?.error_code && (
+                            {errorLabel && (
                               <p className="mt-2 text-xs">
-                                {labels[node.error_code] ?? '节点执行失败'}
+                                {labels[errorLabel] ?? '节点执行失败'}
+                                {node?.error_code &&
+                                  ['missing_key', 'invalid_key', 'provider_auth'].includes(
+                                    node.error_code,
+                                  ) && (
+                                    <Link href="/settings#api-keys" className="ml-1 underline">
+                                      检查模型密钥
+                                    </Link>
+                                  )}
                               </p>
                             )}
                             {node?.output && (

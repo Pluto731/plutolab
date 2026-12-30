@@ -8,10 +8,11 @@ from uuid import uuid4
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from plutolab_api.core.crypto import decrypt
-from plutolab_api.models.agent_run import AgentRunNode
+from plutolab_api.models.agent_run import AgentRunEvent, AgentRunNode
 from plutolab_api.models.note import Note
 from plutolab_api.models.user import User
 from plutolab_api.models.user_api_key import UserApiKey
@@ -120,7 +121,7 @@ async def test_success_encrypts_output_and_prevents_duplicate(review_db, owners,
         assert secret not in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["missing", "wrong_provider", "foreign", "invalid"])
+@pytest.mark.parametrize("mode", ["missing", "wrong_provider", "foreign", "invalid", "bad_format"])
 async def test_key_is_owner_scoped_no_fallback(review_db, owners, mode):
     run = await running(review_db, owners[0], key=False)
     if mode != "missing":
@@ -130,7 +131,11 @@ async def test_key_is_owner_scoped_no_fallback(review_db, owners, mode):
             UserApiKey(
                 user_id=owners[1].id if mode == "foreign" else owners[0].id,
                 provider="anthropic" if mode == "wrong_provider" else "openai",
-                key_ciphertext=b"broken" if mode == "invalid" else encrypt("fake-key"),
+                key_ciphertext=(
+                    b"broken"
+                    if mode == "invalid"
+                    else encrypt("Bearer fake-key" if mode == "bad_format" else "fake-key")
+                ),
                 key_preview="fake",
             )
         )
@@ -140,7 +145,9 @@ async def test_key_is_owner_scoped_no_fallback(review_db, owners, mode):
         pytest.fail("Missing or wrong credentials must not issue a request")
 
     node = await execute_node(review_db, owners[0].id, run.id, "a", provider(never))
-    assert node.error_code == ("invalid_key" if mode == "invalid" else "missing_key")
+    assert node.error_code == (
+        "invalid_key" if mode in {"invalid", "bad_format"} else "missing_key"
+    )
     assert node.attempts == 0
 
 
@@ -179,6 +186,7 @@ async def test_budget_preflight_sends_nothing(review_db, owners, budget):
         (429, "provider_rate_limit"),
         (503, "provider_unavailable"),
         (401, "provider_auth"),
+        (403, "provider_auth"),
         (302, "provider_invalid"),
         (400, "provider_invalid"),
     ],
@@ -201,6 +209,16 @@ async def test_http_failures_are_fixed_codes_and_conservatively_charged(
         ),
     )
     assert node.error_code == code and node.usage_uncertain
+    summary = await review_db.scalar(
+        select(AgentRunEvent.summary).where(
+            AgentRunEvent.run_id == run.id,
+            AgentRunEvent.node_id == "a",
+            AgentRunEvent.event_type == "node_finished",
+        )
+    )
+    assert summary == (f"provider_auth_{status}" if status in {401, 403} else code)
+    if status in {401, 403}:
+        assert node.attempts == 1 and node.retries == 0
     assert node.output_ciphertext is None
     assert (await get_run(review_db, owners[0].id, run.id)).charged_tokens > 2048
     assert "SECRET_PROVIDER_ERROR" not in caplog.text

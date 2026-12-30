@@ -1,5 +1,6 @@
 import { API_URL } from '@/lib/api'
 import { getAccessToken } from '@/lib/auth'
+import type { AgentProvider } from '@/lib/agents'
 import type {
   WorkflowCreate,
   WorkflowPublic,
@@ -45,11 +46,11 @@ async function request<T>(path: string, method = 'GET', body?: unknown): Promise
 export const workflowsApi = {
   list: (offset: number) => request<WorkflowPage>(`?limit=20&offset=${offset}`),
   templates: () => request<WorkflowTemplatePage>('/templates'),
-  importTemplate: (slug: string, version: number) =>
+  importTemplate: (slug: string, version: number, provider: AgentProvider = 'openai') =>
     request<WorkflowPublic>(
       `/templates/${encodeURIComponent(slug)}/versions/${version}/import`,
       'POST',
-      {},
+      { provider },
     ),
   get: (id: string) => request<WorkflowPublic>(`/${encodeURIComponent(id)}`),
   save: (body: WorkflowCreate, current: WorkflowPublic | null) =>

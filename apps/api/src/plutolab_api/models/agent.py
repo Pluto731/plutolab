@@ -22,7 +22,11 @@ class Agent(Base):
             "length(role_prompt) BETWEEN 1 AND 16000 AND length(btrim(role_prompt)) > 0",
             name="prompt_length",
         ),
-        CheckConstraint("provider = 'openai' AND model = 'gpt-4o-mini'", name="model_catalog"),
+        CheckConstraint(
+            "(provider = 'openai' AND model = 'gpt-4o-mini') OR "
+            "(provider = 'deepseek' AND model = 'deepseek-flash')",
+            name="model_catalog",
+        ),
         CheckConstraint(
             "tools IN ('[]'::jsonb, '[\"search_notes\"]'::jsonb, '[\"search_github\"]'::jsonb, "
             '\'["search_notes", "search_github"]\'::jsonb, '

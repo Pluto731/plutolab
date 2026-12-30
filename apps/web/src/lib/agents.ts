@@ -3,6 +3,7 @@ import { getAccessToken } from '@/lib/auth'
 import type { AgentCreate, AgentPage, AgentPublic } from '../../../../packages/types/src/agent'
 
 export type { AgentCreate, AgentPublic }
+export type { AgentModel, AgentProvider } from '../../../../packages/types/src/agent'
 export class AgentRequestError extends Error {
   constructor(readonly status: number) {
     super(

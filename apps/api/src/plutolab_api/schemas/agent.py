@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+AgentProvider = Literal["openai", "deepseek"]
 AgentState = Literal["active", "archived"]
 WorkflowState = Literal["draft", "ready", "archived"]
 RunState = Literal["pending", "running", "succeeded", "partial", "failed", "cancelled"]
@@ -13,8 +14,11 @@ NodeState = Literal["pending", "running", "succeeded", "failed", "skipped", "can
 Version = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 NodeId = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_-]+$")]
 
-# Local compatibility catalog, based on the existing chat adapter, not a live model listing.
-MODEL_CATALOG: dict[str, tuple[str, ...]] = {"openai": ("gpt-4o-mini",)}
+# The first supported model for each provider is used when importing a template.
+MODEL_CATALOG: dict[str, tuple[str, ...]] = {
+    "openai": ("gpt-4o-mini",),
+    "deepseek": ("deepseek-flash",),
+}
 TOOL_IDS: frozenset[str] = frozenset({"search_notes", "search_github"})
 
 
@@ -26,7 +30,7 @@ class AgentDefinition(Contract):
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=2000)
     role_prompt: str = Field(min_length=1, max_length=16000, repr=False)
-    provider: Literal["openai"] = "openai"
+    provider: AgentProvider = "openai"
     model: str = Field(min_length=1, max_length=100)
     tools: list[str] = Field(default_factory=list, max_length=16)
 

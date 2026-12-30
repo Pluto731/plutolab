@@ -1,5 +1,6 @@
 """Integration tests for /api/v1/users/me/api-keys (Phase 2.5)."""
 
+import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,15 +19,38 @@ async def _register_and_token(client: AsyncClient, email: str) -> str:
 
 
 class TestListAndCreate:
+    @pytest.mark.parametrize(
+        "key", ["  tiny   \t ", "Bearer fake-not-a-token", "fake\ninternal", "fake-秘密-123456"]
+    )
+    async def test_invalid_key_is_never_echoed(self, client: AsyncClient, key: str) -> None:
+        token = await _register_and_token(client, "invalid-key@example.com")
+        headers = {"Authorization": f"Bearer {token}"}
+        response = await client.post(KEYS, headers=headers, json={"provider": "openai", "key": key})
+        assert response.status_code == 422
+        assert response.json() == {"detail": "Invalid API key request"}
+        assert (await client.get(KEYS, headers=headers)).json() == []
+
+    async def test_key_paste_trims_edges_before_storage(
+        self, client: AsyncClient, db_session: AsyncSession
+    ) -> None:
+        token = await _register_and_token(client, "paste@example.com")
+        response = await client.post(
+            KEYS,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"provider": "openai", "key": "  sk-fake-1234\r\n"},
+        )
+        assert response.status_code == 201
+        assert response.json()["key_preview"] == "1234"
+        row = await db_session.scalar(select(UserApiKey).limit(1))
+        assert row is not None and decrypt(row.key_ciphertext) == "sk-fake-1234"
+
     async def test_list_empty(self, client: AsyncClient) -> None:
         token = await _register_and_token(client, "alice@example.com")
         resp = await client.get(KEYS, headers={"Authorization": f"Bearer {token}"})
         assert resp.status_code == 200
         assert resp.json() == []
 
-    async def test_create_returns_preview_not_ciphertext(
-        self, client: AsyncClient
-    ) -> None:
+    async def test_create_returns_preview_not_ciphertext(self, client: AsyncClient) -> None:
         token = await _register_and_token(client, "bob@example.com")
         resp = await client.post(
             KEYS,
@@ -45,9 +69,7 @@ class TestListAndCreate:
     async def test_created_key_appears_in_list(self, client: AsyncClient) -> None:
         token = await _register_and_token(client, "carol@example.com")
         h = {"Authorization": f"Bearer {token}"}
-        await client.post(
-            KEYS, headers=h, json={"provider": "openai", "key": "sk-test-AAAA1234"}
-        )
+        await client.post(KEYS, headers=h, json={"provider": "openai", "key": "sk-test-AAAA1234"})
         resp = await client.get(KEYS, headers=h)
         items = resp.json()
         assert len(items) == 1

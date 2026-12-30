@@ -113,11 +113,14 @@ async def create_run(
         text=body.text,
         policy=body.policy,
     )
+    # Keep OpenAI-only snapshots readable by the previous worker on rollback.
+    uses_deepseek = any(agent.provider == "deepseek" for agent in snapshot.agents.values())
+    snapshot_json = snapshot.model_dump_json(exclude=None if uses_deepseek else {"deepseek_price"})
     run = AgentRun(
         user_id=owner,
         workflow_id=workflow_id,
         workflow_version=head.version,
-        snapshot_ciphertext=encrypt(snapshot.model_dump_json()),
+        snapshot_ciphertext=encrypt(snapshot_json),
         token_limit=body.policy.budget.max_tokens,
         cost_limit=body.policy.budget.max_cost_microusd,
         expires_at=datetime.now(UTC) + timedelta(days=30),

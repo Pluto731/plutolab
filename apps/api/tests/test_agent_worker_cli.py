@@ -26,13 +26,39 @@ def test_cli_requires_explicit_run_and_provider_modes():
         parser.parse_args(["--once"])
 
 
-def test_production_worker_requires_continuous_openai_mode():
+def test_production_worker_requires_continuous_live_mode():
     from plutolab_api.agent_worker import build_parser, validate_runtime
 
     parser = build_parser()
     args = parser.parse_args(["--once", "--openai-provider", "--production-worker"])
     with pytest.raises(SystemExit):
         validate_runtime(parser, args)
+    with pytest.raises(SystemExit):
+        validate_runtime(
+            parser, parser.parse_args(["--continuous", "--mock-provider", "--production-worker"])
+        )
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--continuous", "--routed-provider", "--mock-provider"])
+
+
+def test_routed_worker_checks_production_before_start(monkeypatch):
+    import sys
+
+    from plutolab_api import agent_worker
+
+    seen = []
+    monkeypatch.setattr(
+        sys, "argv", ["worker", "--continuous", "--routed-provider", "--production-worker"]
+    )
+    monkeypatch.setattr(agent_worker, "require_production_worker", lambda: seen.append("checked"))
+
+    async def capture(stream, group, provider, *, continuous):
+        assert continuous and isinstance(provider, agent_worker.RoutedTextProvider)
+        seen.append((stream, group))
+
+    monkeypatch.setattr(agent_worker, "_run", capture)
+    agent_worker.main()
+    assert seen == ["checked", ("plutolab:agent-runs:production", "production-agent-workers")]
 
 
 def test_production_worker_accepts_only_compose_service_hosts(monkeypatch):

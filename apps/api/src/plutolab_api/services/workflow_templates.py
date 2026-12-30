@@ -5,7 +5,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from plutolab_api.schemas.agent import AgentCreate, WorkflowGraph
+from plutolab_api.schemas.agent import MODEL_CATALOG, AgentCreate, WorkflowGraph
 from plutolab_api.schemas.workflow import (
     WorkflowCreate,
     WorkflowPublic,
@@ -136,7 +136,14 @@ async def import_template(
         raise TemplateToolsUnavailableError
     created = {}
     for node_id, definition in template.agents:
-        agent = await create_agent(db, owner, definition)
+        configured = AgentCreate.model_validate(
+            {
+                **definition.model_dump(),
+                "provider": body.provider,
+                "model": MODEL_CATALOG[body.provider][0],
+            }
+        )
+        agent = await create_agent(db, owner, configured)
         created[node_id] = agent
     graph = WorkflowGraph(
         nodes=[

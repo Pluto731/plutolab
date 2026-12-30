@@ -5,10 +5,14 @@ Fernet on write, stores last-4-char preview for UI. Plaintext never leaves
 the request that wrote it.
 """
 
+from collections.abc import Callable, Coroutine
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -21,7 +25,22 @@ from plutolab_api.schemas.api_key import ApiKeyPublic, CreateApiKeyRequest
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/users/me/api-keys", tags=["api-keys"])
+
+class ApiKeyRoute(APIRoute):
+    def get_route_handler(self) -> Callable[[Request], Coroutine[None, None, Response]]:
+        original = super().get_route_handler()
+
+        async def handle(request: Request) -> Response:
+            try:
+                return await original(request)
+            except RequestValidationError:
+                # FastAPI's default validation response includes the rejected input.
+                return JSONResponse(status_code=422, content={"detail": "Invalid API key request"})
+
+        return handle
+
+
+router = APIRouter(prefix="/users/me/api-keys", tags=["api-keys"], route_class=ApiKeyRoute)
 
 DbSession = Annotated[AsyncSession, Depends(get_db)]
 
@@ -36,15 +55,13 @@ async def list_keys(user: CurrentUser, db: DbSession) -> list[UserApiKey]:
     result = await db.scalars(
         select(UserApiKey)
         .where(UserApiKey.user_id == user.id)
-        .order_by(UserApiKey.created_at.desc())
+        .order_by(UserApiKey.created_at.desc(), UserApiKey.id.desc())
     )
     return list(result.all())
 
 
 @router.post("", response_model=ApiKeyPublic, status_code=status.HTTP_201_CREATED)
-async def create_key(
-    body: CreateApiKeyRequest, user: CurrentUser, db: DbSession
-) -> UserApiKey:
+async def create_key(body: CreateApiKeyRequest, user: CurrentUser, db: DbSession) -> UserApiKey:
     api_key = UserApiKey(
         user_id=user.id,
         provider=body.provider,
@@ -72,6 +89,4 @@ async def delete_key(key_id: UUID, user: CurrentUser, db: DbSession) -> None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="API key not found")
     await db.delete(api_key)
     await db.commit()
-    logger.info(
-        "plutolab.api_key.deleted", user_id=str(user.id), key_id=str(key_id)
-    )
+    logger.info("plutolab.api_key.deleted", user_id=str(user.id), key_id=str(key_id))
