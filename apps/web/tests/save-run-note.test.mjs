@@ -27,6 +27,7 @@ assert.ok(handler)
 function harness(createNote) {
   const busy = []
   const errors = []
+  const invalidated = []
   let expire
   let cleared = false
   const sandbox = {
@@ -36,6 +37,9 @@ function harness(createNote) {
     title: 't'.repeat(250),
     output: '# Markdown\nbody',
     createNote,
+    queryClient: {
+      invalidateQueries: ({ queryKey }) => invalidated.push([...queryKey]),
+    },
     AbortController,
     setBusy: (value) => busy.push(value),
     setError: (value) => errors.push(value),
@@ -60,6 +64,7 @@ function harness(createNote) {
     save: sandbox.exports.save,
     busy,
     errors,
+    invalidated,
     expire: () => expire(),
     cleared: () => cleared,
     saved: () => sandbox.savedId,
@@ -87,6 +92,7 @@ test('saving is explicit, preserves Markdown, and blocks concurrent or completed
   await h.save()
   assert.equal(calls, 1)
   assert.equal(h.saved(), 'note-id')
+  assert.deepEqual(h.invalidated, [['notes']])
   assert.deepEqual(h.busy, [true, false])
   assert.equal(h.cleared(), true)
 })
@@ -107,6 +113,7 @@ test('timeout releases busy state and warns about uncertain writes without retry
   assert.match(h.errors.at(-1), /检查笔记列表/)
   assert.doesNotMatch(h.errors.at(-1), /private response/)
   assert.equal(h.saved(), '')
+  assert.deepEqual(h.invalidated, [['notes']])
   assert.equal(h.cleared(), true)
 })
 
@@ -137,6 +144,18 @@ test('note client sends Markdown with authentication and forwards cancellation t
     controller.signal,
   )
   assert.equal(note.id, 'saved-note')
+  assert.equal(sandbox.exports.normalizeNoteTitle('  Report  '), 'Report')
+  assert.equal(sandbox.exports.normalizeNoteTitle('  '), '无标题笔记')
+  const saved = { title: 'Report', content: 'edited' }
+  const { hasNoteChanges } = sandbox.exports
+  assert.equal(hasNoteChanges(saved, ' Report ', 'edited'), false)
+  assert.equal(hasNoteChanges(saved, 'Report', 'original'), true)
+  assert.equal(hasNoteChanges(saved, 'New title', 'edited'), true)
+  assert.equal(hasNoteChanges({ ...saved, title: ' old ' }, ' old ', 'edited'), false)
+  for (const id of [undefined, null, '  ', 42]) {
+    sandbox.fetch = async () => Response.json({ id })
+    await assert.rejects(sandbox.exports.createNote({ title: 'Report' }), /未能确认/)
+  }
   assert.equal(sent.url, 'http://example.test/api/v1/notes')
   assert.equal(sent.init.headers.Authorization, 'Bearer fixture')
   assert.equal(sent.init.signal, controller.signal)

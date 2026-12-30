@@ -16,6 +16,7 @@ from plutolab_api.core.logging import get_logger
 from plutolab_api.db.deps import get_db
 from plutolab_api.models.task import Task
 from plutolab_api.schemas.task import TaskCreate, TaskPublic, TaskReorderRequest, TaskUpdate
+from plutolab_api.services.tasks import list_tasks as list_tasks_query
 
 logger = get_logger(__name__)
 
@@ -34,26 +35,17 @@ async def _get_owned(db: AsyncSession, task_id: UUID, user_id: UUID) -> Task:
 @router.get("", response_model=list[TaskPublic])
 async def list_tasks(user: CurrentUser, db: DbSession) -> list[Task]:
     """所有任务按 sort_order asc 然后 created_at desc 返回. 前端按 done 分组."""
-    result = await db.scalars(
-        select(Task)
-        .where(Task.user_id == user.id)
-        .order_by(Task.sort_order.asc(), Task.created_at.desc())
-    )
-    return list(result.all())
+    return await list_tasks_query(db, user.id)
 
 
 @router.post("", response_model=TaskPublic, status_code=status.HTTP_201_CREATED)
-async def create_task(
-    body: TaskCreate, user: CurrentUser, db: DbSession
-) -> Task:
+async def create_task(body: TaskCreate, user: CurrentUser, db: DbSession) -> Task:
     # 子任务: 校验 parent 存在 + 属于本人 + parent 本身不是子任务 (限制单层嵌套, 避 cycle).
     parent_id = body.parent_id
     if parent_id is not None:
         parent = await db.get(Task, parent_id)
         if parent is None or parent.user_id != user.id:
-            raise HTTPException(
-                status.HTTP_404_NOT_FOUND, detail="Parent task not found"
-            )
+            raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Parent task not found")
         if parent.parent_id is not None:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
@@ -95,9 +87,7 @@ async def create_task(
 
 
 @router.post("/reorder", status_code=status.HTTP_204_NO_CONTENT)
-async def reorder_tasks(
-    body: TaskReorderRequest, user: CurrentUser, db: DbSession
-) -> None:
+async def reorder_tasks(body: TaskReorderRequest, user: CurrentUser, db: DbSession) -> None:
     """按 ids 数组顺序重写 sort_order = 0, 1, 2, ... 仅本人任务可改, 未列出的任务 sort_order 不动.
 
     一次只 reorder 同级 (全部顶层 或 同父下的子任务). 前端控制顺序合法性, 后端只做
@@ -112,21 +102,15 @@ async def reorder_tasks(
     )
     owned = {t.id: t for t in rows.all()}
     if len(owned) != len(set(body.ids)):
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND, detail="One or more task ids not found"
-        )
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="One or more task ids not found")
     for idx, tid in enumerate(body.ids):
         owned[tid].sort_order = float(idx)
     await db.commit()
-    logger.info(
-        "plutolab.task.reordered", user_id=str(user.id), count=len(body.ids)
-    )
+    logger.info("plutolab.task.reordered", user_id=str(user.id), count=len(body.ids))
 
 
 @router.patch("/{task_id}", response_model=TaskPublic)
-async def update_task(
-    task_id: UUID, body: TaskUpdate, user: CurrentUser, db: DbSession
-) -> Task:
+async def update_task(task_id: UUID, body: TaskUpdate, user: CurrentUser, db: DbSession) -> Task:
     task = await _get_owned(db, task_id, user.id)
     # Pydantic exclude_unset 区分 "未传" 与 "传 null". 业务: 未传保持原值,
     # 传 null 清空 (仅 due_date 适用 — title/done/priority 不接受 null).

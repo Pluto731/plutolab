@@ -2,10 +2,12 @@
 
 import Link from 'next/link'
 import { useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { createNote } from '@/lib/notes'
 
 /** Explicit user action only: the Agent never receives note-write permissions. */
 export function SaveRunNote({ title, output }: { title: string; output: string }) {
+  const queryClient = useQueryClient()
   const inFlight = useRef(false)
   const [busy, setBusy] = useState(false)
   const [savedId, setSavedId] = useState('')
@@ -30,6 +32,8 @@ export function SaveRunNote({ title, output }: { title: string; output: string }
       clearTimeout(timeout)
       inFlight.current = false
       setBusy(false)
+      // The server may have committed even when the client timed out.
+      void queryClient.invalidateQueries({ queryKey: ['notes'] })
     }
   }
 

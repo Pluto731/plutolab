@@ -18,9 +18,18 @@ from plutolab_api.services.embedder import (
 from plutolab_api.services.ingestion import (
     DocumentIngestionService,
 )
+from plutolab_api.services.notes import (
+    list_notes,
+    search_notes,
+    to_summary,
+)
 from plutolab_api.services.retriever import (
     HybridRetriever,
     SearchMode,
+)
+from plutolab_api.services.tasks import (
+    list_tasks,
+    search_tasks,
 )
 from plutolab_api.services.text_splitter import (
     DocumentChunk,
@@ -29,19 +38,24 @@ from plutolab_api.services.text_splitter import (
 )
 
 __all__ = [
-    "DocParseError",
-    "DocumentParser",
-    "ParsedDocument",
-    "ParsedPage",
-    "DocumentChunk",
-    "RecursiveSplitter",
-    "count_tokens",
     "EMBEDDING_DIM",
+    "DocParseError",
+    "DocumentChunk",
+    "DocumentIngestionService",
+    "DocumentParser",
     "EmbeddingError",
     "EmbeddingService",
-    "generate_mock_vector",
     "HybridRetriever",
-    "SearchMode",
-    "DocumentIngestionService",
+    "ParsedDocument",
+    "ParsedPage",
     "RAGChatService",
+    "RecursiveSplitter",
+    "SearchMode",
+    "count_tokens",
+    "generate_mock_vector",
+    "list_notes",
+    "list_tasks",
+    "search_notes",
+    "search_tasks",
+    "to_summary",
 ]

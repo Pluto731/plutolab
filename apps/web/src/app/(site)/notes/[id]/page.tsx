@@ -4,11 +4,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Check, Loader2, Trash2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { use, useEffect, useRef, useState } from "react";
+import { use, useEffect } from "react";
 
 import { useAuthUser } from "@/components/auth/use-auth";
 import { Button } from "@/components/ui/button";
-import { deleteNote, getNote, type NotePublic, updateNote } from "@/lib/notes";
+import {
+  deleteNote,
+  getNote,
+  type NotePublic,
+} from "@/lib/notes";
+import { clearNoteDraft, useNoteDraft } from "@/lib/use-note-draft";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -25,15 +30,16 @@ const NoteEditor = dynamic(
   },
 );
 
-// 自动保存 debounce 间隔
-const AUTOSAVE_DEBOUNCE_MS = 1500;
-
 export default function NoteEditorPage({
   params,
 }: {
   params: Promise<{ id: string }>;
 }) {
   const { id } = use(params);
+  return <NoteEditorBody id={id} key={id} />;
+}
+
+function NoteEditorBody({ id }: { id: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { user, loading, mounted } = useAuthUser();
@@ -49,84 +55,17 @@ export default function NoteEditorPage({
     retry: false,
   });
 
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [errorMsg, setErrorMsg] = useState("");
-  const [hydrated, setHydrated] = useState(false);
-
-  useEffect(() => {
-    if (note && !hydrated) {
-      setTitle(note.title);
-      setContent(note.content);
-      setHydrated(true);
-    }
-  }, [note, hydrated]);
-
-  const saveMutation = useMutation({
-    mutationFn: (body: { title: string; content: string }) => updateNote(id, body),
-    onMutate: () => setSaveState("saving"),
-    onSuccess: () => {
-      setSaveState("saved");
-      queryClient.invalidateQueries({ queryKey: ["notes"] });
-      // 2s 后回到 idle
-      setTimeout(() => setSaveState((s) => (s === "saved" ? "idle" : s)), 2000);
-    },
-    onError: (err) => {
-      setSaveState("error");
-      setErrorMsg(err instanceof Error ? err.message : "保存失败");
-    },
-  });
+  const { title, setTitle, content, setContent, dirty, saveState, errorMsg } =
+    useNoteDraft(id, note);
 
   const deleteMutation = useMutation({
     mutationFn: () => deleteNote(id),
     onSuccess: () => {
+      clearNoteDraft(queryClient, id);
       queryClient.invalidateQueries({ queryKey: ["notes"] });
       router.push("/notes");
     },
   });
-
-  const dirty =
-    hydrated && note !== undefined && (title !== note.title || content !== note.content);
-
-  const onSave = () => {
-    if (!hydrated) return;
-    const trimmed = title.trim() || "无标题笔记";
-    if (trimmed !== title) setTitle(trimmed);
-    saveMutation.mutate({ title: trimmed, content });
-  };
-
-  // 自动保存 — debounce 1.5s; 用 ref 拿最新值避免 stale closure
-  const latestRef = useRef({ title, content });
-  useEffect(() => {
-    latestRef.current = { title, content };
-  }, [title, content]);
-
-  useEffect(() => {
-    if (!dirty) return;
-    const t = setTimeout(() => {
-      const { title: latestTitle, content: latestContent } = latestRef.current;
-      saveMutation.mutate({
-        title: latestTitle.trim() || "无标题笔记",
-        content: latestContent,
-      });
-    }, AUTOSAVE_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title, content, dirty]);
-
-  // ⌘S / Ctrl+S 立即保存
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-        e.preventDefault();
-        if (dirty) onSave();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, title, content]);
 
   if (!user) {
     return (

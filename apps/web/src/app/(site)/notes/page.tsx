@@ -10,7 +10,6 @@ import {
   Loader2,
   Maximize2,
   Plus,
-  Save,
   Search,
   Sparkles,
   Trash2,
@@ -20,7 +19,7 @@ import {
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { useAuthUser } from "@/components/auth/use-auth";
 import { Button } from "@/components/ui/button";
@@ -38,7 +37,6 @@ const NoteEditor = dynamic(
   },
 );
 
-const AUTOSAVE_DEBOUNCE_MS = 1500;
 import {
   createNote,
   createSampleNote,
@@ -50,8 +48,8 @@ import {
   type NoteSummary,
   searchNotes,
   type TagWithCount,
-  updateNote,
 } from "@/lib/notes";
+import { clearNoteDraft, useNoteDraft } from "@/lib/use-note-draft";
 import { cn } from "@/lib/utils";
 
 type Filter = "all" | "today" | "week";
@@ -166,7 +164,8 @@ export default function NotesPage() {
 
   const deleteMutation = useMutation({
     mutationFn: deleteNote,
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      clearNoteDraft(queryClient, id);
       invalidateNotes();
       setSelected(null);
     },
@@ -646,80 +645,15 @@ function PreviewBody({
   id: string;
   onDelete: (id: string) => void;
 }) {
-  const queryClient = useQueryClient();
   const { data: note, isLoading } = useQuery<NotePublic>({
     queryKey: ["note", id],
     queryFn: () => getNote(id),
     retry: false,
   });
 
-  const [title, setTitle] = useState("");
-  const [content, setContent] = useState("");
-  const [hydrated, setHydrated] = useState(false);
-  const [saved, setSaved] = useState<"idle" | "saving" | "saved" | "err">("idle");
-  const [errMsg, setErrMsg] = useState("");
-
-  useEffect(() => {
-    if (note && !hydrated) {
-      setTitle(note.title);
-      setContent(note.content);
-      setHydrated(true);
-    }
-  }, [note, hydrated]);
-
-  const dirty = hydrated && note && (title !== note.title || content !== note.content);
-
-  const saveMutation = useMutation({
-    mutationFn: (body: { title: string; content: string }) => updateNote(id, body),
-    onMutate: () => setSaved("saving"),
-    onSuccess: () => {
-      setSaved("saved");
-      queryClient.invalidateQueries({ queryKey: ["notes"] });
-      queryClient.invalidateQueries({ queryKey: ["note", id] });
-      setTimeout(() => setSaved((s) => (s === "saved" ? "idle" : s)), 2000);
-    },
-    onError: (err) => {
-      setSaved("err");
-      setErrMsg(err instanceof Error ? err.message : "保存失败");
-    },
-  });
-
-  // 自动保存 debounce 1.5s
-  const latestRef = useRef({ title, content });
-  useEffect(() => {
-    latestRef.current = { title, content };
-  }, [title, content]);
-
-  useEffect(() => {
-    if (!dirty) return;
-    const t = setTimeout(() => {
-      const { title: latestTitle, content: latestContent } = latestRef.current;
-      saveMutation.mutate({
-        title: latestTitle.trim() || "无标题笔记",
-        content: latestContent,
-      });
-    }, AUTOSAVE_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [title, content, dirty]);
-
-  // ⌘S 立即保存
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-        e.preventDefault();
-        if (dirty) {
-          saveMutation.mutate({
-            title: title.trim() || "无标题笔记",
-            content,
-          });
-        }
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dirty, title, content]);
+  const {
+    title, setTitle, content, setContent, dirty, saveState: saved, errorMsg: errMsg,
+  } = useNoteDraft(id, note);
 
   if (isLoading || !note) {
     return (
@@ -751,7 +685,7 @@ function PreviewBody({
           {saved === "saved" && (
             <span className="text-xs text-emerald-600 dark:text-emerald-400">✓ 已保存</span>
           )}
-          {saved === "err" && (
+          {saved === "error" && (
             <span className="text-xs text-destructive">{errMsg || "保存失败"}</span>
           )}
           {saved === "idle" && dirty && (

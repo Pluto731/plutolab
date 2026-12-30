@@ -66,6 +66,20 @@ export async function getNote(id: string): Promise<NotePublic> {
   return data as NotePublic;
 }
 
+export function normalizeNoteTitle(title: string): string {
+  return title.trim() || "无标题笔记";
+}
+
+export function hasNoteChanges(
+  note: Pick<NotePublic, "title" | "content">,
+  title: string,
+  content: string,
+): boolean {
+  return (
+    content !== note.content || (title !== note.title && normalizeNoteTitle(title) !== note.title)
+  );
+}
+
 export async function createNote(
   body: { title: string; content?: string },
   signal?: AbortSignal,
@@ -78,6 +92,15 @@ export async function createNote(
   });
   const data: unknown = await res.json().catch(() => null);
   if (!res.ok) throw new Error(detailMessage(data, "创建失败"));
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("id" in data) ||
+    typeof data.id !== "string" ||
+    !data.id.trim()
+  ) {
+    throw new Error("未能确认创建结果，请先检查笔记列表。");
+  }
   return data as NotePublic;
 }
 
